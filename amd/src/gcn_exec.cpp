@@ -85,7 +85,7 @@ static inline double first_add(double first, double second) { __asm__("addsd %1,
 // v_dot2_f32_f16 and v_dot2c_f32_f16 of gfx1030 and gfx1031: two products and a float, summed exactly and rounded once (packed_math.hpp,
 // dot2_exact_sum_odd); where one of the three is an infinity or a NaN, the sum in double of the two products and then the addend.
 static inline double rdna2_dot2_sum(double p0, double p1, double c) {
-  if (std::isfinite(p0) && std::isfinite(p1) && std::isfinite(c)) return packed::dot2_exact_sum_odd(p0, p1, c);
+  if (std::isfinite(p0) && std::isfinite(p1) && std::isfinite(c)) return vgpu::amd::packed::dot2_exact_sum_odd(p0, p1, c);
   return first_add(first_add(p0, p1), c);
 }
 namespace vgpu::amd {
