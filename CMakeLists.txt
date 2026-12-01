@@ -2234,6 +2234,9 @@ target_compile_definitions(test_amd_gcn_nan PRIVATE VGPU_SOURCE_DIR="${CMAKE_SOU
 # gfx1030 NaNs in the SDWA, DPP, fmamk/fmaak, packed, double and dot-product forms, against an RX 6800 and an RX 6700 XT.
 vgpu_unit_test(test_amd_gcn_nan2 amd/tests/unit/test_gcn_nan2.cpp)
 target_compile_definitions(test_amd_gcn_nan2 PRIVATE VGPU_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+# v_dot2_f32_f16 and v_dot2c_f32_f16 of gfx1030: the exact sum of the two products and the addend rounded once, against an RX 6800 and an RX 6700 XT (#730).
+vgpu_unit_test(test_amd_gcn_dot2 amd/tests/unit/test_gcn_dot2.cpp)
+target_compile_definitions(test_amd_gcn_dot2 PRIVATE VGPU_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 vgpu_unit_test(test_amd_gcn_abandon amd/tests/unit/test_gcn_abandon.cpp)
 target_compile_definitions(test_amd_gcn_abandon PRIVATE VGPU_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 vgpu_unit_test(test_amd_hostcall amd/tests/unit/test_hostcall.cpp)

@@ -82,6 +82,12 @@ static float libm_fmaxf(float x, float y) {
 // build they were taken from made: v_dot2_f32_f16 and v_dot2c_f32_f16 on gfx942 and gfx950, which flush denormals as the guides say).
 static inline double first_mul(double first, double second) { __asm__("mulsd %1, %0" : "+x"(first) : "x"(second)); return first; }
 static inline double first_add(double first, double second) { __asm__("addsd %1, %0" : "+x"(first) : "x"(second)); return first; }
+// v_dot2_f32_f16 and v_dot2c_f32_f16 of gfx1030 and gfx1031: two products and a float, summed exactly and rounded once (packed_math.hpp,
+// dot2_exact_sum_odd); where one of the three is an infinity or a NaN, the sum in double of the two products and then the addend.
+static inline double rdna2_dot2_sum(double p0, double p1, double c) {
+  if (std::isfinite(p0) && std::isfinite(p1) && std::isfinite(c)) return packed::dot2_exact_sum_odd(p0, p1, c);
+  return first_add(first_add(p0, p1), c);
+}
 namespace vgpu::amd {
 namespace {
 // The matrix instructions the tile path did on this thread (a test reads it: matrix_tile_count).
@@ -6026,7 +6032,9 @@ struct Machine {
                     }
                     // gfx1030: the two products' sum, then the addend, as its v_dot2c_f32_f16 (an RX 6800: 1 * 2^-14ish + 1 * -2^-14ish + c
                     // is c, where adding c first lost it)
-                    if (in.arch == gcn::Target::Gfx1030) sum = first_add(first_add(p[0], p[1]), addend);
+                    // (An RX 6800 and an RX 6700 XT: the exact sum of the two products and the addend rounded once, tools/numerics/amd/gfx1030.dot2.txt;
+                    // a NaN or an infinity among them takes the plain sums above, whose NaN the card's rule below picks.)
+                    if (in.arch == gcn::Target::Gfx1030) sum = rdna2_dot2_sum(p[0], p[1], addend);
                     // Its clamp bit does not hold the result to [0, 1], as other float
                     // results' does: hip-tests' amd_mixed_dot({1, 3}, {3, 3}, 2, true)
                     // is 14 on a card, and the compiler takes the clamped form for the
@@ -7292,6 +7300,9 @@ struct Machine {
         if (is_guide_arch(in)) {   // (the compiler ordered the two paths, which flush or not, differently)
           const double p0 = first_mul(X0, Y0), p1 = first_mul(X1, Y1);
           sum = first_add(c, first_add(p0, p1));
+        } else if (in.arch == gcn::Target::Gfx1030) {   // (an RX 6800 reads a denormal addend as zero, like v_dot2_f32_f16, and sums exactly)
+          const double p0 = first_mul(X0, Y0), p1 = first_mul(Y1, X1);
+          sum = rdna2_dot2_sum(p0, p1, std::fpclassify(static_cast<float>(c)) == FP_SUBNORMAL ? std::copysign(0.0, c) : c);
         } else {
           const double p0 = first_mul(X0, Y0), p1 = first_mul(Y1, X1);
           sum = first_add(first_add(p0, p1), c);
