@@ -162,3 +162,5 @@ VTEST(the_exact_sum_of_two_products_and_a_float_rounds_once) {
   VCHECK(cancelling > 1000);
   VCHECK_EQ(wrong, 0);
 }
+
+VTEST_MAIN
