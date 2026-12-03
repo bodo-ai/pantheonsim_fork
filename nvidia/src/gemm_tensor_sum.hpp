@@ -3,21 +3,25 @@
 // A card's tensor-core GEMM adds a chunk of products and the accumulator in one step, chunk after chunk down K (the architecture's
 // rule: vgpu/exec/tc_ampere.hpp, docs/matrix-numerics.md). cuBLAS's kernels for these types walk K in order through that
 // instruction, so the answer is a chain of chunks, and not the sequential f32 sum the host loops make. Which architectures:
-//   * the profile must have a measured or inferred model (Ampere rule: compute capability 7.5, 8.x; the Hopper rule is not used
-//     here: cuBLAS on a Hopper card runs wgmma kernels, whose f16, bf16 and tf32 sums nobody has measured);
+//   * the profile must have a measured or inferred model (Ampere rule: compute capability 7.5, 8.x; the Hopper rule only for compute capability
+//     12.0 and FP16/BF16, see Model::takes: cuBLAS on a Hopper card runs wgmma kernels, whose f16, bf16 and tf32 sums nobody has measured);
 //   * FP16 needs a tensor core (7.0 and up), bfloat16 and TF32 an Ampere one (8.0 and up): a Turing card does bf16 products in its
 //     ordinary FP32 units (a Tesla T4's bf16 GEMM is the sequential sum, measured), and has no TF32 at all.
 // The check against the cards that were run is nvidia/tests/e2e/cublas_tc_gemm.cu.
 #pragma once
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <thread>
+#include <tuple>
 #include <vector>
 
 #include "vgpu/exec/tc_ampere.hpp"
 
 extern "C" int vgpu_tensor_sum_v1(int device, unsigned* chunk, unsigned* chunk_tf32, int* cc);
+// The same, and which cuBLAS split-K table the profile carries (numerics.cublas_splitk): 0 none, 1 t4, 2 a10g.
+extern "C" int vgpu_tensor_sum_v2(int device, unsigned* chunk, unsigned* chunk_tf32, int* cc, int* splitk);
 
 namespace vgpu::gemmtc {
 
@@ -26,9 +30,16 @@ enum class Format { F16, Bf16, Tf32 };
 struct Model {
   int kind = 0;               // 0 sequential, 1 Ampere rule, 2 Hopper rule
   unsigned chunk = 0, chunk_tf32 = 0;
+  int grid = 25;              // the rule's cut: 25 (Ampere), 26 (Hopper rule), see vgpu::TensorSumRule
   int cc = 0;                 // compute capability times ten
+  int splitk = 0;             // 0 none, 1 t4, 2 a10g: the cuBLAS split-K table of the profile (cublas_splitk.hpp)
   // Is the product of these operands a tensor-core chain on this device (and so computed here, not by the host's loops)?
   bool takes(Format f) const {
+    // sm_120 (RTX PRO 6000 Blackwell Server Edition, measured 2026-11-29): cuBLAS runs its Ampere-style cutlass_80_* mma.sync kernels there, whose FP16 and BF16
+    // sums are the Hopper rule's chain of chunks of 16 (nvidia/tests/data/cublas_tc_gemm.rtx-pro-6000-server.txt). Its TF32 products are not that chain (K = 16 is
+    // slices of 4, K = 32 and 64 slices of 32: cuBLAS cuts them, and no table of the cuts exists), so they stay on the host sum. Hopper (wgmma) and sm_100
+    // (tcgen05) are not measured and stay on the host sum too.
+    if (kind == 2) return cc == 120 && f != Format::Tf32;
     if (kind != 1) return false;
     return f == Format::F16 ? cc >= 70 : cc >= 80;
   }
@@ -36,16 +47,31 @@ struct Model {
 
 inline Model model_of(int device) {
   Model m;
-  m.kind = vgpu_tensor_sum_v1(device, &m.chunk, &m.chunk_tf32, &m.cc);
+  m.kind = vgpu_tensor_sum_v2(device, &m.chunk, &m.chunk_tf32, &m.cc, &m.splitk);
+  m.grid = m.kind == 2 ? vgpu::exec::tc86::kHopperRule.grid : vgpu::exec::tc86::kAmpereRule.grid;
   return m;
 }
 
 // P = op(A) x op(B), column-major m x n (leading dimension m), the sum a tensor core makes with a zero accumulator. A and B hold
 // values exactly representable in the format (inputs already rounded to it), column-major with leading dimensions lda and ldb.
+// `slice` > 0 (and < k): cuBLAS cut the product over K into slices of that many products (cublas_splitk.hpp): each is a chain from a
+// zero accumulator and the slice results are added one after the other in f32.
 inline void product(const Model& md, Format f, bool ta, bool tb, int m, int n, int k, const float* A, int lda, const float* B, int ldb,
-                    std::vector<float>& P) {
+                    std::vector<float>& P, int slice = 0) {
   using namespace vgpu::exec::tc86;
-  const unsigned chunk = f == Format::Tf32 ? md.chunk_tf32 : md.chunk;
+  if (slice > 0 && slice < k) {
+    std::vector<float> part;
+    for (int k0 = 0; k0 < k; k0 += slice) {
+      const int len = std::min(slice, k - k0);
+      const float* As = ta ? A + k0 : A + static_cast<size_t>(k0) * static_cast<size_t>(lda);
+      const float* Bs = tb ? B + static_cast<size_t>(k0) * static_cast<size_t>(ldb) : B + k0;
+      product(md, f, ta, tb, m, n, len, As, lda, Bs, ldb, part, 0);
+      if (k0 == 0) { P = part; continue; }
+      for (size_t i = 0; i < P.size(); ++i) P[i] = P[i] + part[i];
+    }
+    return;
+  }
+  const vgpu::TensorSumRule rule{"", md.chunk, md.chunk_tf32, md.grid};
   const int emin = f == Format::F16 ? kEminF16 : kEminWide;
   const size_t M = static_cast<size_t>(m), N = static_cast<size_t>(n), K = static_cast<size_t>(k);
   P.assign(M * N, 0.0f);
@@ -70,7 +96,7 @@ inline void product(const Model& md, Format f, bool ta, bool tb, int m, int n, i
       std::fill(acc, acc + TM * TN, 0.0f);
       for (size_t k0 = 0; k0 < K; k0 += TK) {
         const size_t kk = std::min(TK, K - k0);
-        mma(static_cast<unsigned>(mi), static_cast<unsigned>(nj), static_cast<unsigned>(kk), chunk, emin, false, &Ad[i0 * K + k0], K,
+        mma(rule, f == Format::Tf32, static_cast<unsigned>(mi), static_cast<unsigned>(nj), static_cast<unsigned>(kk), emin, false, &Ad[i0 * K + k0], K,
             &Bd[k0 * N + j0], N, acc, TN, out, TN);
         std::copy(out, out + TM * TN, acc);
       }
@@ -91,6 +117,54 @@ inline void product(const Model& md, Format f, bool ta, bool tb, int m, int n, i
       for (size_t b = t; b < bands; b += threads) band(b);
     });
   for (auto& th : pool) th.join();
+}
+
+// A product kept apart from the compiler's contraction: the card's epilogue fuses some multiplies and adds and not others (below), so
+// the unfused ones must not be fused by the host compiler either.
+inline float rmul(float a, float b) {
+  volatile float t = a * b;
+  return t;
+}
+
+// R = alpha * (op(A) x op(B)) + beta * C as the card's kernel makes it, for a product of this model (`slice`: product()'s argument), in f32 before
+// the output format's rounding. `Cold` is C as floats, column-major with leading dimension m, read only when beta != 0. What the card does
+// (found by running the cases of nvidia/tests/e2e/cublas_tc_gemm.cu with other alpha and beta, which separate the fused from the unfused forms;
+// powers of two for alpha and beta do not):
+//   * one chain (no split):   fma(alpha, acc, beta * c)
+//   * two slices, `serial2` (a row of the table that was measured to do so; the other two-slice rows are the sum form of the next line):    FP16 and BF16:  r = fma(beta, c, alpha * P0) (alpha * P0 for beta = 0), then r + alpha * P1
+//                             TF32:           r = fma(alpha, P0, beta * c) (alpha * P0 for beta = 0), then fma(alpha, P1, r)
+//   * the sum form (three slices or more, and two where serial2 is false):   fma(beta, c, alpha * (P0 + P1 + ...)), the slices summed in order first (alpha * sum for beta = 0)
+inline void product_epilogue(const Model& md, Format f, bool ta, bool tb, int m, int n, int k, const float* A, int lda, const float* B, int ldb,
+                             int slice, bool serial2, float alpha, float beta, const float* Cold, std::vector<float>& R) {
+  const size_t cnt = static_cast<size_t>(m) * static_cast<size_t>(n);
+  const bool split = slice > 0 && slice < k;
+  if (split && serial2 && (k + slice - 1) / slice == 2) {
+    std::vector<float> p0, p1;
+    product(md, f, ta, tb, m, n, slice, A, lda, B, ldb, p0, 0);
+    const float* As = ta ? A + slice : A + static_cast<size_t>(slice) * static_cast<size_t>(lda);
+    const float* Bs = tb ? B + static_cast<size_t>(slice) * static_cast<size_t>(ldb) : B + slice;
+    product(md, f, ta, tb, m, n, k - slice, As, lda, Bs, ldb, p1, 0);
+    R.resize(cnt);
+    for (size_t i = 0; i < cnt; ++i) {
+      float r;
+      if (f == Format::Tf32) {
+        r = beta == 0.0f ? rmul(alpha, p0[i]) : std::fma(alpha, p0[i], rmul(beta, Cold[i]));
+        r = std::fma(alpha, p1[i], r);
+      } else {
+        r = beta == 0.0f ? rmul(alpha, p0[i]) : std::fma(beta, Cold[i], rmul(alpha, p0[i]));
+        r = r + rmul(alpha, p1[i]);
+      }
+      R[i] = r;
+    }
+    return;
+  }
+  product(md, f, ta, tb, m, n, k, A, lda, B, ldb, R, slice);
+  for (size_t i = 0; i < cnt; ++i) {
+    const float acc = R[i];
+    if (beta == 0.0f) R[i] = rmul(alpha, acc);
+    else if (split) R[i] = std::fma(beta, Cold[i], rmul(alpha, acc));
+    else R[i] = std::fma(alpha, acc, rmul(beta, Cold[i]));
+  }
 }
 
 }  // namespace vgpu::gemmtc
