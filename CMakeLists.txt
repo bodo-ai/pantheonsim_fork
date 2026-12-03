@@ -1392,6 +1392,10 @@ add_dependencies(vgpuhip vgpu_cli)
 # Tests
 # ---------------------------------------------------------------------------
 enable_testing()
+# VGPU_BUILD_TESTS=OFF leaves every target defined from here on (the tests, their probes and fakes) out of the default target: `cmake --build` then builds
+# the libraries, the shims and `vgpu` only (the GitHub action's `build-tests: false`, #774). They are still there to build by name.
+option(VGPU_BUILD_TESTS "Build the repository's own tests and test programs with the default target" ON)
+get_directory_property(_vgpu_targets_before_tests BUILDSYSTEM_TARGETS)
 # vgpu_unit_test(NAME [SOURCE]): tests/unit/<name>.cpp, or a source of its own
 # for a vendor's tests (amd/tests/unit, nvidia/tests/unit).
 function(vgpu_unit_test name)
@@ -2209,6 +2213,16 @@ target_include_directories(test_amd_hip_dyn_stack PRIVATE tests/framework amd/in
 target_compile_definitions(test_amd_hip_dyn_stack PRIVATE VGPU_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 add_test(NAME test_amd_hip_dyn_stack COMMAND test_amd_hip_dyn_stack)
 set_tests_properties(test_amd_hip_dyn_stack PROPERTIES ENVIRONMENT "VGPU_GPU=amd/mi300x;VGPU_QUIET=1" FAIL_REGULAR_EXPRESSION "FAIL")
+# A raw ELF code object registered with __hipRegisterFatBinary, as rocBLAS's Tensile libraries do (issue #772): runs on a gfx1030 device, refused by name on a gfx942 one.
+add_executable(test_amd_hip_raw_elf amd/tests/unit/test_hip_raw_elf.cpp)
+target_link_libraries(test_amd_hip_raw_elf PRIVATE vgpuhip)
+target_include_directories(test_amd_hip_raw_elf PRIVATE tests/framework amd/include)
+target_compile_definitions(test_amd_hip_raw_elf PRIVATE VGPU_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+foreach(_gpu amd/rx6800 amd/mi300x)
+  string(REPLACE "/" "_" _id ${_gpu})
+  add_test(NAME test_amd_hip_raw_elf_${_id} COMMAND test_amd_hip_raw_elf)
+  set_tests_properties(test_amd_hip_raw_elf_${_id} PROPERTIES ENVIRONMENT "VGPU_GPU=${_gpu};VGPU_QUIET=1" FAIL_REGULAR_EXPRESSION "FAIL")
+endforeach()
 # Tensile's module-by-module kernel lookup misses quietly; a kernel in no module is still said (issue #636).
 add_executable(test_amd_hip_module_probe amd/tests/unit/test_hip_module_probe.cpp)
 target_link_libraries(test_amd_hip_module_probe PRIVATE vgpuhip)
@@ -5591,6 +5605,15 @@ if(NOT CMAKE_CXX_FLAGS MATCHES "fsanitize")
     if(_t MATCHES "^e2e_" AND NOT _t MATCHES "^e2e_leak_")
       set_property(TEST ${_t} APPEND PROPERTY ENVIRONMENT
         "VGPU_LEAK_CHECK=1" "VGPU_LEAK_CHECK_FILE=${CMAKE_BINARY_DIR}/leak-check/${_t}.log")
+    endif()
+  endforeach()
+endif()
+
+if(NOT VGPU_BUILD_TESTS)
+  get_directory_property(_vgpu_all_targets BUILDSYSTEM_TARGETS)
+  foreach(_t ${_vgpu_all_targets})
+    if(NOT _t IN_LIST _vgpu_targets_before_tests AND NOT _t STREQUAL "vgpuregs")   # (libvgpuregs.so is a product: docs/registers.md)
+      set_target_properties(${_t} PROPERTIES EXCLUDE_FROM_ALL ON)
     endif()
   endforeach()
 endif()
