@@ -299,6 +299,29 @@ VTEST(gfx1030_double_reciprocal_and_reciprocal_square_root_on_the_cards_operands
   VCHECK_EQ(wrong, 0);
 }
 
+// The same instructions' dependence on the operand (issue #728, measured 2026-11-29; tools/numerics/amd/gfx1030.top29.txt: 256 groups of three operands that
+// share their sign, exponent and top 29 mantissa bits, with the low 23 mantissa bits zero, random and all ones): the card's three results (rcp, rsq, sqrt) are
+// equal inside each group, so the instruction is a function of 29 bits of mantissa, and the simulator's (which reads all 52) is within the same 2^-22 of
+// them on every operand of the file. Over a whole binade the card's results are 29-bit steps, 82 changes in 2^30 adjacent operands, none inside a step.
+VTEST(gfx1030_double_reciprocal_family_reads_29_mantissa_bits) {
+  const auto rows = vectors64("gfx1030.top29.txt");
+  VCHECK_EQ(rows.size(), size_t{768});
+  for (size_t g = 0; g < rows.size(); g += 3) {
+    VCHECK_EQ(rows[g].x >> 23 << 23, rows[g + 1].x >> 23 << 23);
+    VCHECK_EQ(rows[g].x >> 23 << 23, rows[g + 2].x >> 23 << 23);
+    VCHECK_EQ(rows[g].x & 0x7fffff, uint64_t{0});
+    VCHECK_EQ(rows[g + 2].x & 0x7fffff, uint64_t{0x7fffff});
+    for (size_t k = 1; k < 3; ++k) {
+      VCHECK_EQ(rows[g + k].rcp, rows[g].rcp);
+      VCHECK_EQ(rows[g + k].rsq, rows[g].rsq);
+      VCHECK_EQ(rows[g + k].sqrt, rows[g].sqrt);
+    }
+  }
+  int wrong = check64("gfx1030", "k_d_rcp", rows, &Vec64::rcp);
+  wrong += check64("gfx1030", "k_d_rsq", rows, &Vec64::rsq);
+  VCHECK_EQ(wrong, 0);
+}
+
 // ---- issue #724: the minimum and maximum. Every target orders -0 below +0; the result of v_max_f32(2, a NaN) is the 2; RDNA4's and
 // gfx1250's "_num" and IEEE forms (RDNA4 ISA, V_MAX_NUM_F32: "IEEE maximumNumber()", V_MAXIMUM_F32: "IEEE maximum()") are one set of
 // rules, and gfx1201 gives gfx1250's results on every operand pair.

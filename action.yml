@@ -54,6 +54,15 @@ inputs:
       step says what it did and never fails on it. `false` leaves the setting
       alone. Self-hosted runners are always left alone.
     default: 'true'
+  build-tests:
+    description: >
+      `false` builds the simulator without the test programs of its own repository
+      (several hundred executables, most of the compile time of a source build; the
+      libraries, `vgpu` and the shims are all built either way). It matters only
+      when the simulator is built from source (`prebuilt: false`, or no prebuilt
+      asset for this runner). The build cache is keyed by the source alone, so a
+      build saved without the tests is the one a later run restores whatever it asks.
+    default: 'true'
 
 outputs:
   build-dir:
@@ -295,13 +304,15 @@ runs:
       env:
         SRC: ${{ github.action_path }}
         BUILD: ${{ steps.paths.outputs.build }}
+        BUILD_TESTS: ${{ inputs.build-tests }}
       run: |
+        tests=ON; [[ "$BUILD_TESTS" == false ]] && tests=OFF
         cxx=g++
         cc=gcc
         [[ "$(g++ -dumpversion | cut -d. -f1)" -lt 12 ]] && { cxx=g++-12; cc=gcc-12; }
         # The C compiler matches the C++ one: with link-time optimization the
         # two must be the same GCC, or the link rejects the C objects' LTO version.
-        cmake -S "$SRC" -B "$BUILD" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER="$cxx" -DCMAKE_C_COMPILER="$cc"
+        cmake -S "$SRC" -B "$BUILD" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER="$cxx" -DCMAKE_C_COMPILER="$cc" -DVGPU_BUILD_TESTS="$tests"
         cmake --build "$BUILD" -j"$("$SRC/ci/jobs.sh" -p release)"
 
     # Saved here, right after the build, and not by actions/cache's post step: that one runs only when the
