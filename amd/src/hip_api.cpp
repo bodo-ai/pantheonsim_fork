@@ -280,6 +280,16 @@ struct Function {
 // device has memory of its own for the module's variables. The bundle is only
 // read then: a library registers every one it carries as it loads, dozens,
 // some tens of megabytes once inflated, and a program uses few of them.
+// The section header table is the last part of a raw ELF code object.
+inline size_t elf_code_object_size(const uint8_t* bytes) {
+  uint64_t shoff = 0;
+  std::memcpy(&shoff, bytes + 0x28, 8);
+  uint16_t shentsize = 0, shnum = 0;
+  std::memcpy(&shentsize, bytes + 0x3A, 2);
+  std::memcpy(&shnum, bytes + 0x3C, 2);
+  return static_cast<size_t>(shoff + uint64_t{shentsize} * shnum);
+}
+
 // Kpack is optional: ordinary HIP programs do not need ROCm installed. The
 // library owns the metadata parser, archive cache and extracted allocation.
 struct Kpack {
@@ -314,6 +324,7 @@ struct Kpack {
 
 struct FatBinary {
   const uint8_t* image = nullptr;                   // the bundle, in the program's own memory
+  const uint8_t* elf = nullptr;                     // or one raw code object registered by Tensile
   const void* kpack_metadata = nullptr;             // metadata in the program's own memory
   const void* kpack_wrapper = nullptr;              // address used to discover its binary
   uint32_t kpack_index = 0;
@@ -1343,6 +1354,9 @@ hipError_t module_on(State& s, FatBinary& fb, int ordinal, Module** out) {
       }
       if (!bytes || !size) return fail(hipErrorInvalidImage, "kpack returned an empty code object");
       code = std::string_view(static_cast<const char*>(bytes), size);
+    } else if (fb.elf) {
+      // Unlike a bundle, a raw object names its target inside the object itself.
+      code = std::string_view(reinterpret_cast<const char*>(fb.elf), elf_code_object_size(fb.elf));
     } else {
       if (!fb.image) return fail(hipErrorInvalidImage, "the program's device code is not a clang offload bundle");
       auto& bundle = s.bundles[{fb.image, d.profile().gcn_arch_full}];
@@ -1356,6 +1370,17 @@ hipError_t module_on(State& s, FatBinary& fb, int ordinal, Module** out) {
       code = *selected;
     }
     m->object = vgpu::amd::load_code_object(code, "the program's " + gfx + " code");
+    if (fb.elf) {   // an object that names no target and is no other family's is taken as it is
+      std::string isa = m->object.isa.substr(0, m->object.isa.find(':'));
+      // No note names the target: the ELF machine still identifies RDNA2 (gfx1030 to gfx1036).
+      const uint32_t mach = m->object.mach;
+      const bool rdna2 = mach == 0x36 || mach == 0x37 || mach == 0x38 || mach == 0x39 || mach == 0x3d || mach == 0x3e || mach == 0x45 || mach == 0x53;
+      if (isa.empty() && rdna2 != (gfx.rfind("gfx103", 0) == 0)) isa = rdna2 ? "an RDNA2 GPU" : "another architecture";
+      const bool same_family = isa.rfind("gfx103", 0) == 0 && gfx.rfind("gfx103", 0) == 0;   // RDNA2 profiles map to one another
+      if (!isa.empty() && isa != gfx && !same_family)
+        return fail(hipErrorNoBinaryForGpu, "the program carries device code for " + isa + ", and this device is " + d.profile().gcn_arch_full +
+                                                ". Build it with --offload-arch=" + gfx + ".");
+    }
     m->device = ordinal;
     place(*m, d.memory());
     // Its __managed__ variables' pointers, to the memory each already has.
@@ -2844,11 +2869,16 @@ void** __hipRegisterFatBinary(const void* data) {
     fb->kpack_metadata = wrapper->binary;
     fb->kpack_wrapper = wrapper;
     fb->kpack_index = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(wrapper->unused));
-  } else if (wrapper && wrapper->magic == vgpu::amd::abi::kFatbinMagic && wrapper->binary &&
-             vgpu::amd::is_bundle(static_cast<const uint8_t*>(wrapper->binary))) {
-    fb->image = static_cast<const uint8_t*>(wrapper->binary);
+  } else if (wrapper && wrapper->magic == vgpu::amd::abi::kFatbinMagic && wrapper->binary) {
+    const auto* bin = static_cast<const uint8_t*>(wrapper->binary);
+    if (std::memcmp(bin, "\x7F" "ELF", 4) == 0)
+      fb->elf = bin;
+    else if (vgpu::amd::is_bundle(bin))
+      fb->image = bin;
+    else
+      fail(hipErrorInvalidImage, "the registered device code is neither a clang offload bundle nor an ELF code object");
   } else {
-    fail(hipErrorInvalidImage, "the program's device code is not a supported HIPF bundle or HIPK reference");
+    fail(hipErrorInvalidImage, "the program's device code is not a supported HIPF bundle, ELF code object, or HIPK reference");
   }
   void** handle = reinterpret_cast<void**>(fb.get());
   s.fat_binaries.push_back(std::move(fb));
