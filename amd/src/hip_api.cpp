@@ -324,7 +324,7 @@ struct Kpack {
 
 struct FatBinary {
   const uint8_t* image = nullptr;                   // the bundle, in the program's own memory
-  const uint8_t* elf = nullptr;                     // or one raw code object registered by Tensile
+  const uint8_t* elf = nullptr;                     // or one raw code object (what rocBLAS's Tensile libraries register), #772
   const void* kpack_metadata = nullptr;             // metadata in the program's own memory
   const void* kpack_wrapper = nullptr;              // address used to discover its binary
   uint32_t kpack_index = 0;
