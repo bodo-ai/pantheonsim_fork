@@ -140,6 +140,9 @@ echo "wrote $(pwd)/asm_nan.gfx1030.o"
 # The same for the forms asm_nan.s leaves out (test_amd_gcn_nan2): SDWA, DPP, fmamk/fmaak, packed, doubles, dot products.
 "$clang" -nogpulib -x assembler-with-cpp -target amdgcn-amd-amdhsa -mcpu=gfx1030 -c asm_nan2.s -o asm_nan2.gfx1030.o
 echo "wrote $(pwd)/asm_nan2.gfx1030.o"
+# v_dot2_f32_f16 and v_dot2c_f32_f16 of gfx1030, on the rows of tools/numerics/amd/gfx1030.dot2.txt (test_amd_gcn_dot2).
+"$clang" -nogpulib -x assembler-with-cpp -target amdgcn-amd-amdhsa -mcpu=gfx1030 -c asm_dot2.s -o asm_dot2.gfx1030.o
+echo "wrote $(pwd)/asm_dot2.gfx1030.o"
 
 # gfx1250's: the same for what the CDNA 5 document defines and the executor refused (test_amd_gcn_cdna_gaps).
 for src in asm_cdna5_gaps; do

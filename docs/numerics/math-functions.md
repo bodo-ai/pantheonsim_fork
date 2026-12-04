@@ -548,6 +548,23 @@ is 1 + 2^-24), the largest distance from the correctly rounded double is 2^28 ul
 never the correct double except near powers of two. The compiler refines them with fused multiply-adds. Both cards agree
 on every sampled operand. Not characterized exhaustively (2^64 operands).
 
+**The f64 forms, second measurement (2026-11-29, RX 6800 and RX 6700 XT, `tools/numerics/amd_f64_dump.cpp`; issue #728 stays open, no model).** What is now measured, and why
+the answer is still a table and not a rule:
+
+- **A function of 29 mantissa bits, exactly.** In 2^30 adjacent operands near 1.25 (a result every 64 operands) `v_rcp_f64` changes 82 times, `v_rsq_f64` 46 and `v_sqrt_f64` 28,
+  every change at a multiple of 2^23 operands: the 23 low bits of the mantissa do nothing. 768 operands in 256 groups that share sign, exponent and top 29 bits and differ in the
+  low 23 (zero, random, all ones) give one result a group on both cards (`tools/numerics/amd/gfx1030.top29.txt`, held by `test_amd_gcn_cross_arch`). The simulator reads all 52 bits.
+- **The result's grid.** On [1, 2) the `rcp` results are multiples of 2^24 ulps (2^-29), some of 2^31 ulps; there are 83 distinct values in the 2^30-operand span.
+- **Not the ideal function cut to the grid.** `1/x` of the 29-bit operand (its low end, middle, or high end), cut or rounded to 2^-29, equals the card on 0.14 % of the 2^22 first
+  operands of [1, 2) at best and is within one grid step on 5 % at best: the card is up to 8 steps (about a quarter of a single-precision ulp) from it.
+- **Polynomial structure.** On the first 64 segments of each size from the start of [1, 2) (in the 29-bit input space) the worst error of a cubic per 2^12 inputs is 0.55 grid steps (the cut's own 0.5), per 2^14
+  0.79, per 2^16 1.5 (median over segments 0.7), per 2^18 4.4; a quadratic does as well as a cubic at 2^12 and 2^14. That is about 131,072 segments a binade (3 coefficients each,
+  megabytes a table, five tables, and still an exception list for the rest): the f32 method (a cubic per 32 segments plus 0.8 % exceptions) does not carry over because the
+  f64 pipeline is a different datapath, not the f32 one with more input bits. Dropping the low `j` bits of the squarer operand, as the f32 fit does, changes nothing here.
+- What would settle it: the card's table (the segment boundaries and coefficients), from an architecture document or a die analysis; or enough structure guesses to explain
+  the 1 to 8 step spread. Neither is available, and no other target has been measured. The instruction stays the correctly rounded double in the simulator, within
+  2^-22 relative of the card (tested).
+
 **Not done: an exact model (round 8, 2026-11-16, second attempt; still no model, no switch).** The AMD instructions are
 unchanged. What the second attempt measured (RX 6800, dumps of the binade [1, 2) of each operation, 2^23 results, fits by
 `tools/numerics/amd_trans_fit.py`; the segment tests are on 2^18 consecutive mantissas):

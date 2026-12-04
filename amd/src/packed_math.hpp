@@ -348,6 +348,35 @@ inline uint64_t dot2_f16_lanes(const DotArgs& d) {
   return redo;
 }
 
+// The sum p0 + p1 + c of three finite doubles, each exact (two products of halves and a float), rounded to odd to a double: a
+// float conversion of it (to nearest even) is then the correctly rounded float of the exact sum, which is what an RX 6800 and an
+// RX 6700 XT return for v_dot2_f32_f16 and v_dot2c_f32_f16 (400,000 random operands and 1,800 directed ones,
+// tools/numerics/amd/gfx1030.dot2.txt, issue #730). A sum in double rounds at every step and so is not that when the three terms
+// span more than 53 bits (a cancelling pair of products against a float, or a float against much smaller products). Boldo and
+// Melquiond (IEEE Trans. Computers, 2008): the error terms of two TwoSums, added with rounding to odd twice; rounding to odd keeps
+// the one bit that says "not exact", which is all a later rounding to 24 bits needs. A zero sum is the plain sum's (its sign:
+// +0 unless all three are -0). Needs IEEE doubles evaluated as written (no fast-math, no extended precision).
+inline double dot2_exact_sum_odd(double p0, double p1, double c) {
+  const auto two_sum = [](double a, double b, double& err) {
+    const double s = a + b, bb = s - a;
+    err = (a - (s - bb)) + (b - bb);
+    return s;
+  };
+  const auto add_odd = [&](double a, double b) {
+    double err;
+    double s = two_sum(a, b, err);
+    uint64_t bits;
+    std::memcpy(&bits, &s, 8);
+    if (err != 0 && (bits & 1) == 0) s = std::nextafter(s, err > 0 ? HUGE_VAL : -HUGE_VAL);
+    return s;
+  };
+  double ul, tl;
+  const double uh = two_sum(p0, p1, ul);
+  const double th = two_sum(c, uh, tl);
+  const double z = add_odd(th, add_odd(tl, ul));
+  return z != 0 ? z : (p0 + p1) + c;
+}
+
 #if defined(__x86_64__)
 __attribute__((target("avx2,fma,f16c"))) inline __m256d widen_part(__m256 v, int part) {
   return _mm256_cvtps_pd(part ? _mm256_extractf128_ps(v, 1) : _mm256_castps256_ps128(v));
