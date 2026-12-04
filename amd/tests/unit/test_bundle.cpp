@@ -59,7 +59,6 @@ VTEST(a_generic_target_preserves_device_features) {
   VCHECK(amd::generic_target("gfx90a:sramecc+:xnack-").empty());
 }
 
-
 VTEST(a_device_runs_the_code_built_for_its_target_and_features) {
   const std::string raw = file("bundle_zstd.bin");
   const std::unique_ptr<amd::Bundle> b = amd::read_bundle(bytes(raw));
