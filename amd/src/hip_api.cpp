@@ -1326,6 +1326,7 @@ hipError_t module_on(State& s, FatBinary& fb, int ordinal, Module** out) {
   }
   vgpu::runtime::Device& d = s.rt->device(ordinal);
   const std::string& gfx = d.profile().gcn_arch;
+<<<<<<< HEAD
   try {
     auto m = std::make_unique<Module>();
     std::string_view code;
@@ -1381,6 +1382,24 @@ hipError_t module_on(State& s, FatBinary& fb, int ordinal, Module** out) {
         return fail(hipErrorNoBinaryForGpu, "the program carries device code for " + isa + ", and this device is " + d.profile().gcn_arch_full +
                                                 ". Build it with --offload-arch=" + gfx + ".");
     }
+=======
+  if (!fb.image) return fail(hipErrorInvalidImage, "the program's device code is not a clang offload bundle");
+  auto& bundle = s.bundles[{fb.image, d.profile().gcn_arch_full}];
+  try {
+    if (!bundle) bundle = vgpu::amd::read_bundle(fb.image, d.profile().gcn_arch_full);
+  } catch (const std::exception& e) {
+    return fail(hipErrorInvalidImage, e.what());
+  }
+  if (!bundle) return fail(hipErrorInvalidImage, "the program's device code is not a clang offload bundle");
+  const std::string_view* code = vgpu::amd::code_for(*bundle, d.profile().gcn_arch_full);
+  if (!code)
+    return fail(hipErrorNoBinaryForGpu, "the program carries device code for " + vgpu::amd::target_list(*bundle) +
+                                            ", and this device is " + d.profile().gcn_arch_full +
+                                            ". Build it with --offload-arch=" + gfx + ".");
+  try {
+    auto m = std::make_unique<Module>();
+    m->object = vgpu::amd::load_code_object(*code, "the program's " + gfx + " code");
+>>>>>>> main
     m->device = ordinal;
     place(*m, d.memory());
     // Its __managed__ variables' pointers, to the memory each already has.
@@ -2864,6 +2883,7 @@ void** __hipRegisterFatBinary(const void* data) {
   std::lock_guard<std::mutex> lock(s.mutex);
   auto fb = std::make_unique<FatBinary>();
   const auto* wrapper = static_cast<const vgpu::amd::abi::FatbinWrapper*>(data);
+<<<<<<< HEAD
   if (wrapper && wrapper->magic == vgpu::amd::abi::kKpackMagic && wrapper->version == 1 && wrapper->binary &&
       reinterpret_cast<uintptr_t>(wrapper->unused) <= UINT32_MAX) {
     fb->kpack_metadata = wrapper->binary;
@@ -2880,6 +2900,13 @@ void** __hipRegisterFatBinary(const void* data) {
   } else {
     fail(hipErrorInvalidImage, "the program's device code is not a supported HIPF bundle, ELF code object, or HIPK reference");
   }
+=======
+  if (!wrapper || wrapper->magic != vgpu::amd::abi::kFatbinMagic || !wrapper->binary ||
+      !vgpu::amd::is_bundle(static_cast<const uint8_t*>(wrapper->binary)))
+    fail(hipErrorInvalidImage, "the program's device code is not a clang offload bundle this can read");
+  else
+    fb->image = static_cast<const uint8_t*>(wrapper->binary);
+>>>>>>> main
   void** handle = reinterpret_cast<void**>(fb.get());
   s.fat_binaries.push_back(std::move(fb));
   return handle;
